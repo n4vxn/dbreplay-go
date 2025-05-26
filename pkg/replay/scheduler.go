@@ -17,18 +17,16 @@ import (
 type Mode int
 
 const (
-	// ModeSCN holds each call until the replay store reaches the SCN it waited
-	// for during capture, preserving inter-call dependencies.
+	// ModeSCN waits for each call's recorded WaitForSCN before running it.
 	ModeSCN Mode = iota
+	// ModeUnthrottled runs calls as workers pick them up, ignoring SCNs.
+	ModeUnthrottled
+	// ModeSerial runs the trace in order on a single worker.
+	ModeSerial
 )
 
 // String returns the short name used in reports.
-func (m Mode) String() string {
-	if m == ModeSCN {
-		return "scn"
-	}
-	return "unknown"
-}
+func (m Mode) String() string { return [...]string{"scn", "unthrottled", "serial"}[m] }
 
 // Stats summarises one replay run.
 type Stats struct {
@@ -40,10 +38,10 @@ type Stats struct {
 	StateHash  uint64
 }
 
-// Replay executes calls against a fresh store, holding each call until its
-// recorded WaitForSCN has been reached. workers bounds concurrency.
+// Replay executes calls against a fresh store under the chosen policy. workers
+// bounds concurrency; ModeSerial always runs on one worker.
 func Replay(calls []capture.Call, mode Mode, workers int) Stats {
-	if workers < 1 {
+	if workers < 1 || mode == ModeSerial {
 		workers = 1
 	}
 	store := engine.New()
@@ -63,11 +61,23 @@ func Replay(calls []capture.Call, mode Mode, workers int) Stats {
 					break
 				}
 				call, began := calls[i], time.Now()
-				store.WaitFor(call.WaitForSCN)
+				if mode == ModeSCN {
+					store.WaitFor(call.WaitForSCN)
+				}
 				if call.Op == capture.Write {
-					applyInOrder(store, &next, call)
-				} else if val, ok := store.GetAt(call.Key, call.WaitForSCN); engine.HashValue(val, ok) != call.ResultHash {
-					atomic.AddInt64(&diverged, 1)
+					if mode == ModeSCN {
+						applyInOrder(store, &next, call)
+					} else {
+						store.Apply(call.Key, call.Val, call.CommitSCN)
+					}
+				} else {
+					at := call.WaitForSCN
+					if mode == ModeUnthrottled {
+						at = store.SCN()
+					}
+					if val, ok := store.GetAt(call.Key, at); engine.HashValue(val, ok) != call.ResultHash {
+						atomic.AddInt64(&diverged, 1)
+					}
 				}
 				local = append(local, time.Since(began))
 			}
