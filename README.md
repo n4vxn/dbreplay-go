@@ -57,11 +57,27 @@ production workload
 
 Divergence counts reads whose result hash differs from the captured one.
 
+## Layout
+
+| Path | Role |
+|---|---|
+| `pkg/engine/mvcc.go` | in-memory versioned store and SCN watermark |
+| `pkg/capture/capture.go` | concurrent capture sessions and trace encoding |
+| `pkg/replay/scheduler.go` | `scn`, `unthrottled`, and `serial` replay |
+| `cmd/dbreplay/main.go` | capture, replay, and comparison table |
+
 ## Run
 
 ```
 go run ./cmd/dbreplay -sessions 8 -ops 2000 -workers 8 -seed 42
 ```
+
+| Flag | Default | Meaning |
+|---|---:|---|
+| `-sessions` | 8 | concurrent capture sessions |
+| `-ops` | 2000 | operations per session |
+| `-workers` | 8 | replay workers |
+| `-seed` | 42 | capture RNG seed |
 
 The store is in memory and values carry an 8 KiB row body so that hashing a
 read result has a realistic cost. Timings depend on the machine.
